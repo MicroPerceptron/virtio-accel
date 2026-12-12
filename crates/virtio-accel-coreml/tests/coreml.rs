@@ -1,5 +1,8 @@
 #![cfg(target_os = "macos")]
 
+#[path = "coreml/typed.rs"]
+mod typed;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -134,18 +137,44 @@ fn split_artifact() -> Vec<u8> {
         .unwrap()
 }
 
+struct CompletionWake {
+    ready: std::sync::atomic::AtomicBool,
+    thread: std::thread::Thread,
+}
+impl std::task::Wake for CompletionWake {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.ready.store(true, std::sync::atomic::Ordering::Release);
+        self.thread.unpark();
+    }
+}
 fn wait_for_terminal(
     backend: &CoreMlAccelerator,
     event: &CoreMlEvent,
 ) -> Result<EventState, BackendError> {
+    let observer = std::sync::Arc::new(CompletionWake {
+        ready: std::sync::atomic::AtomicBool::new(false),
+        thread: std::thread::current(),
+    });
+    let waker = core::task::Waker::from(observer.clone());
+    assert!(backend.register_event_waker(event, &waker)?);
     let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        match backend.poll_event(event)? {
-            EventState::Pending if Instant::now() < deadline => std::thread::yield_now(),
-            EventState::Pending => return Err(BackendError::DeadlineExpired),
-            terminal => return Ok(terminal),
-        }
+    while !observer.ready.load(std::sync::atomic::Ordering::Acquire) {
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .expect("completion notification lost");
+        std::thread::park_timeout(left);
     }
+    let terminal = backend.poll_event(event)?;
+    assert_ne!(terminal, EventState::Pending);
+    observer
+        .ready
+        .store(false, std::sync::atomic::Ordering::Release);
+    assert!(backend.register_event_waker(event, &waker)?);
+    assert!(
+        observer.ready.load(std::sync::atomic::Ordering::Acquire),
+        "late registration lost"
+    );
+    Ok(terminal)
 }
 
 fn run_tosa_bytes(
@@ -393,6 +422,39 @@ fn all_policy_reports_other_identity_and_executes_tosa() {
         virtio_accel_core::AcceleratorClass::OTHER,
         "VIRTIO_ACCEL_COREML_REQUIRE_ALL",
     );
+}
+
+#[test]
+fn fp32_cosine_preserves_precision_under_every_placement_policy() {
+    let case = virtio_accel_conformance::numerics::FP32_UNARY_CASES
+        .iter()
+        .find(|c| c.name == "cos-fp32")
+        .unwrap();
+    let input: Vec<_> = case.inputs.iter().map(|v| v.bytes()).collect();
+    let views: Vec<_> = input.iter().map(Vec::as_slice).collect();
+    for units in [
+        CoreMlComputeUnits::CpuAndNeuralEngine,
+        CoreMlComputeUnits::CpuAndGpu,
+        CoreMlComputeUnits::All,
+    ] {
+        let backend = match CoreMlAccelerator::new_tosa_with_compute_units(units) {
+            Ok(b) => b,
+            Err(InitError::NeuralEngineUnavailable | InitError::GpuUnavailable) => continue,
+            Err(e) => panic!("{e}"),
+        };
+        if let Some(output) = run_tosa_bytes_on(
+            &backend,
+            case.artifact,
+            COREML_TOSA_TARGET,
+            &views,
+            case.output.byte_len(),
+        ) {
+            assert!(
+                case.output_matches(&output),
+                "FP32 cosine narrowed under {units:?}"
+            );
+        }
+    }
 }
 
 fn check_compute_policy(
