@@ -17,6 +17,25 @@ asks pkg-config for `openvino` and enables the native modules only on success.
 placeholder, and `VIRTIO_ACCEL_OPENVINO_LIB_DIR` links archive installs that ship no pkg-config
 metadata. Builds without the runtime still compile and unit-test the portable TOSA-to-IR encoder.
 
+## Shared host inputs and output views
+
+Native builds expose `SharedInput::initialize(bytes, alignment, fill)` to allocate
+and initialize owned page-aligned storage once. After initialization it is
+immutable and cloneable across device-owning threads. `import_shared_input`
+creates context-local, read-only buffers over the same allocation: no per-device
+upload copy is performed. Events retain storage even if caller handles disappear.
+Producers can fill the shared allocation directly instead of staging a `Vec` first.
+
+`OpenVinoBuffer::with_bytes` inspects output storage through a scoped immutable
+borrow, without `read_buffer` or a readback allocation. A read guard rejects native
+writers for the callback lifetime, including reentrant submissions; the borrow
+cannot escape and panic releases the guard. The output still must be quiescent.
+
+These are safe host-only APIs; no wire-level external-memory feature is added.
+They eliminate explicit provider transfers but do not attest to plugin-internal
+staging. Column packing or dense output assembly may still copy application data.
+See [ADR 0017](../../docs/adr/0017-openvino-shared-inputs.md) and [the audit](SAFETY.md).
+
 ## Production TOSA artifacts
 
 The production path accepts `virtio-accel-tosa` artifacts (`ArtifactFormat` `"TOSA"`) declaring
@@ -27,7 +46,7 @@ residency bound, so the provider promise stays truthful.
 Loading validates and analyzes the FlatBuffer with `virtio-accel-tosa`, lowers the graph to an
 in-memory OpenVINO IR (version 11) document plus weights blob inside this crate, reads it with
 `ov_core_read_model_from_memory_buffer`, and compiles it for this instance's device. Program
-admission accepts exactly one static region and basic block with no runtime obligations; static,
+admission accepts exactly one static region and basic block with no unproven runtime obligations; static,
 positive shapes; FP16, FP32, or INT8 tensor boundaries plus restricted INT32 outputs; and the
 operator set reported by `supports_tosa_operator`. The integer target currently admits exact INT8
 identity and INT8 MATMUL with INT32 output. Everything else is rejected while loading, with
@@ -37,6 +56,23 @@ guide specifies.
 `TosaCapabilityProvider` publishes separate conservative floating and integer descriptors after a
 native runtime/device has been constructed. Compile-only placeholders return an empty descriptor
 slice instead of advertising work they cannot execute.
+
+The floating tier also accepts FP32/INT32 casts, constant-parameter slicing and
+gather. Runtime gather indices must have statically proven bounds; a valid test
+fixture is not an admission proof. The mixed integer/float target additionally
+accepts `MINIMUM(MAXIMUM(indices, 0), vocabulary_size - 1)` and the full floating
+operator set, alongside its existing byte-lookup and packed-weight programs.
+Its FP32 precision requirement remains intact: devices that cannot provide it
+must run the indexed region elsewhere. The proof follows constants and INT32
+min/max only, with a bounded traversal; arbitrary arithmetic remains unknown.
+
+Centered, last-axis FP32 layer normalization expressed as TOSA reduction,
+scaling, subtraction, square, epsilon addition and reciprocal square root lowers
+to native MVN with epsilon inside the square root. Both means must use exactly
+the reciprocal axis length, the squared value must be the same centered tensor,
+and epsilon must be a positive finite scalar. Other consumers retain the original
+values; near-matching expressions do not fuse. This is a cold lowering change,
+with no new wire ABI or runtime compilation during submission.
 
 Binding slots are device-neutral: inputs occupy slots `0..N` and outputs occupy `N..N+M`, both in
 declared order.
@@ -131,6 +167,21 @@ re-initialization is not crash-safe on driverless hosts (see `SAFETY.md`). Devic
 the corresponding Intel Level Zero vendor driver is installed. A plugin that rejects a model —
 for example FP32 on an FP16-centric NPU compiler — surfaces the failure from `load_program`;
 nothing is silently downconverted or re-placed by this crate.
+
+### External GPU residuals
+
+On Panther Lake with OpenVINO 2026.4.0, an FP32 constant-weight MatMul followed by
+an Add of a runtime residual can fuse into a GPU sum post-op that reads stale
+output instead of the residual. GPU lowering expresses this specific Add as
+`product - (-residual)`, with either original operand order. Negation is exact;
+the rewrite adds no host copies or submission-time compilation. CPU and NPU
+lowering remain unchanged. This is a correctness workaround, not a promise that
+the vendor will fuse every pointwise operation into one kernel.
+
+`external_residual_is_read_on_every_reused_request` exercises all enumerated
+endpoints, two operand orders, three shapes, and eight changing-input iterations.
+It passed on Biggertron's CPU, GPU and NPU; the GPU failure was also reproduced
+through OpenVINO directly, outside the request cache and AXIR scheduler.
 
 ## Running
 

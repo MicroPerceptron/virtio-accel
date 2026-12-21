@@ -18,6 +18,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "atomic-waker"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
+
+[[package]]
 name = "bitflags"
 version = "2.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -247,6 +253,7 @@ dependencies = [
  "virtio-accel-mock",
  "virtio-accel-openvino",
  "virtio-accel-proto",
+ "virtio-accel-shared-queue",
  "virtio-accel-split-queue",
  "virtio-accel-tosa",
  "virtio-accel-transport",
@@ -271,6 +278,7 @@ dependencies = [
 name = "virtio-accel-core"
 version = "0.5.0"
 dependencies = [
+ "atomic-waker",
  "bitflags",
  "virtio-accel-transport",
 ]
@@ -348,6 +356,14 @@ dependencies = [
  "bitflags",
  "virtio-accel-cleanroom",
  "zerocopy",
+]
+
+[[package]]
+name = "virtio-accel-shared-queue"
+version = "0.5.0"
+dependencies = [
+ "virtio-accel-split-queue",
+ "virtio-accel-transport",
 ]
 
 [[package]]
