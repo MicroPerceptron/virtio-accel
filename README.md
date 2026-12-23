@@ -266,23 +266,23 @@ a source build with QAIRT rather than a PyPI wheel.
 
 ```toml
 [dependencies]
-virtio-accel = "0.5"
+virtio-accel = "0.6"
 ```
 
 The facade is `no_std`. Add the reference backend as a dev-dependency to run the example below:
 
 ```toml
 [dev-dependencies]
-virtio-accel-mock = "0.5"
+virtio-accel-mock = "0.6"
 ```
 
 Host backends are separate dependencies and are never re-exported by the portable facade. Add
-`virtio-accel-coreml = "0.5"` on an ANE-capable Mac, `virtio-accel-openvino = "0.5"` on a host
-with OpenVINO 2026.x, or `virtio-accel-vulkan = "0.5"` on a supported host with a Vulkan 1.3
+`virtio-accel-coreml = "0.6"` on an ANE-capable Mac, `virtio-accel-openvino = "0.6"` on a host
+with OpenVINO 2026.x, or `virtio-accel-vulkan = "0.6"` on a supported host with a Vulkan 1.3
 loader and compute device. Each accepts the device-neutral TOSA 1.0 program format and owns its
 provider-specific validation, lowering, and execution path.
 
-For portable adapter-boundary validation while the native vAccel path is wired, add `virtio-accel-vaccel = "0.5"`. The crate exposes a vAccel seam with an in-repo representative conformance recipe and explicit copy-path diagnostics.
+For portable adapter-boundary validation while the native vAccel path is wired, add `virtio-accel-vaccel = "0.6"`. The crate exposes a vAccel seam with an in-repo representative conformance recipe and explicit copy-path diagnostics.
 
 ## Adapter profiles
 
@@ -294,17 +294,17 @@ For portable adapter-boundary validation while the native vAccel path is wired, 
   `virtio-accel-hexagon`, `virtio-accel-xdna`, and/or `virtio-accel-vulkan` instead of any mock
   backend once provider licensing and native runtime availability are in place.
 
-`virtio-accel-hexagon = "0.5"` exposes the separate Qualcomm adapter. A complete QAIRT/QNN SDK on Windows ARM64 enables its HTP backend; SDK-free builds validate its strict FP16 graph planner and constructors return `RuntimeUnavailable`.
+`virtio-accel-hexagon = "0.6"` exposes the separate Qualcomm adapter. A complete QAIRT/QNN SDK on Windows ARM64 enables its HTP backend; SDK-free builds validate its strict FP16 graph planner and constructors return `RuntimeUnavailable`.
 
-`virtio-accel-vulkan = "0.5"` loads the platform Vulkan loader at run time. It admits the shared
+`virtio-accel-vulkan = "0.6"` loads the platform Vulkan loader at run time. It admits the shared
 FP32 and FP16 operator tiers (with `BOOL`/`INT32` auxiliaries) and a separate eleven-operator FP8
 tier. It returns `RuntimeUnavailable` or
 `DeviceUnavailable` when no suitable Vulkan 1.3 compute path exists; it does not silently fall
 back to the mock backend.
 
-Add `virtio-accel-tosa = "0.5"` separately to validate TOSA 1.0 artifacts, inspect safe borrowed graph and typed-attribute views, enforce complete stable-op semantics for a declared target, and construct the device-neutral TOSA artifact envelope. `Model::analyze_for` also produces bounded dense IDs, topological order, liveness, runtime obligations, and specialization keys for Core ML, OpenVINO, or another provider. It is intentionally not re-exported by the facade.
+Add `virtio-accel-tosa = "0.6"` separately to validate TOSA 1.0 artifacts, inspect safe borrowed graph and typed-attribute views, enforce complete stable-op semantics for a declared target, and construct the device-neutral TOSA artifact envelope. `Model::analyze_for` also produces bounded dense IDs, topological order, liveness, runtime obligations, and specialization keys for Core ML, OpenVINO, or another provider. It is intentionally not re-exported by the facade.
 
-Add `virtio-accel-tosa-build = "0.5"` to produce static single-block TOSA artifacts through typed tensor and operator definitions. Borrowed definitions suit graph literals; owned definitions let compiler frontends assemble runtime-discovered metadata without a parallel owned-to-borrowed adapter, while existing constant storage can remain borrowed. Both surfaces pass the same parser and target validator providers use at admission.
+Add `virtio-accel-tosa-build = "0.6"` to produce static single-block TOSA artifacts through typed tensor and operator definitions. Borrowed definitions suit graph literals; owned definitions let compiler frontends assemble runtime-discovered metadata without a parallel owned-to-borrowed adapter, while existing constant storage can remain borrowed. Both surfaces pass the same parser and target validator providers use at admission.
 
 ## Production backend examples
 

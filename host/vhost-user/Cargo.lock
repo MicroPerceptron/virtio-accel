@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "virtio-accel-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "atomic-waker",
  "bitflags 2.13.2",
@@ -391,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "virtio-accel-device"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "virtio-accel-core",
  "virtio-accel-proto",
@@ -401,14 +401,14 @@ dependencies = [
 
 [[package]]
 name = "virtio-accel-mock"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "virtio-accel-core",
 ]
 
 [[package]]
 name = "virtio-accel-openvino"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "half",
  "libloading",
@@ -419,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "virtio-accel-proto"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bitflags 2.13.2",
  "zerocopy",
@@ -427,7 +427,7 @@ dependencies = [
 
 [[package]]
 name = "virtio-accel-tosa"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "flatbuffers",
  "virtio-accel-core",
@@ -435,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "virtio-accel-transport"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "virtio-accel-vhost-user"
@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "virtio-accel-vulkan"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ash",
  "virtio-accel-core",
@@ -468,7 +468,7 @@ dependencies = [
 
 [[package]]
 name = "virtio-accel-xdna"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "libloading",
  "virtio-accel-core",
