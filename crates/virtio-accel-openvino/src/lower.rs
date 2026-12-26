@@ -19,12 +19,14 @@
 #[cfg(test)]
 mod compressed_tests;
 mod constant_weights;
+mod gelu;
 #[cfg(test)]
 pub(crate) mod language_model_tests;
 mod normalization;
 mod packed_fp8;
 #[cfg(test)]
 pub(crate) mod residual_tests;
+mod softmax;
 
 use std::fmt;
 use std::fmt::Write as _;
@@ -717,6 +719,23 @@ fn element_byte_len(element: OvElement, dims: &[i64]) -> Result<u64, LoweringErr
     }
 }
 
+/// A TOSA artifact as the OpenVINO IR this backend compiles: what an offline compiler for a
+/// device that is not in this machine takes. Its inputs and outputs keep the artifact's order.
+#[derive(Clone, Debug)]
+pub struct Document {
+    pub xml: Vec<u8>,
+    pub weights: Vec<u8>,
+}
+
+/// Lower `bytes`, an artifact for `target`, without opening a device or a runtime.
+pub fn lower_document(bytes: &[u8], target: Target) -> Result<Document, LoweringError> {
+    let lowered = lower_tosa_with_weights(bytes, target, false, false)?;
+    Ok(Document {
+        xml: lowered.xml,
+        weights: lowered.weights,
+    })
+}
+
 #[cfg(test)]
 pub(crate) fn lower_tosa(bytes: &[u8], target: Target) -> Result<LoweredModel, LoweringError> {
     lower_tosa_with_weights(bytes, target, false, false)
@@ -1072,7 +1091,11 @@ fn encode_operator(
     }
 
     let stem = format!("tosa_{}_{}", operator_id.get(), op.name().unwrap_or("op"));
-    if op == Op::MUL && normalization::emit(builder, analysis, inputs, outputs[0], &stem)? {
+    if op == Op::MUL
+        && (normalization::emit(builder, analysis, inputs, outputs[0], &stem)?
+            || softmax::emit(builder, analysis, inputs, outputs[0], &stem)?
+            || gelu::emit(builder, analysis, inputs, outputs[0], &stem)?)
+    {
         return Ok(());
     }
     if builder.expand_weight_constants
@@ -1086,7 +1109,8 @@ fn encode_operator(
             tensor(analysis, inputs[0])?.dtype(),
             DType::FP16 | DType::FP32
         )
-        && encode_transposed_matmul(builder, analysis, inputs, outputs, &stem)?
+        && (encode_transposed_matmul(builder, analysis, inputs, outputs, &stem)?
+            || encode_batched_matmul(builder, analysis, inputs, outputs, &stem)?)
     {
         return Ok(());
     }
@@ -1926,6 +1950,70 @@ fn encode_transposed_matmul(
         &[(element, &out_dims)],
     )[0];
     builder.set_source(outputs[0], result);
+    Ok(true)
+}
+
+/// Emit a product of `[batch, ...]` operands as `[1, batch, ...]`, a transposed right-hand side
+/// folded in. The NPU compiler runs a leading dimension one entry after another and tiles the
+/// others over its engines: an attention's heads belong to those.
+fn encode_batched_matmul(
+    builder: &mut IrBuilder,
+    analysis: &TosaAnalysis<'_>,
+    inputs: &[ValueId],
+    outputs: &[ValueId],
+    stem: &str,
+) -> Result<bool, LoweringError> {
+    let result = static_dims(tensor(analysis, outputs[0])?)?;
+    if result.len() != 3 || result[0] == 1 {
+        return Ok(false);
+    }
+    let element = builder.element(tensor(analysis, outputs[0])?.dtype())?;
+    let transposed = analysis.value(inputs[1]).producer().filter(|id| {
+        matches!(analysis.operator(*id).source().attributes(),
+            OpAttributes::Transpose { perms } if perms.iter().eq([0, 2, 1]))
+    });
+    let right = transposed.map_or(inputs[1], |id| analysis.operator_inputs(id)[0]);
+    let widen = |dims: &[i64]| [&[1], dims].concat();
+    let mut operands = Vec::with_capacity(2);
+    for (value, side) in [(inputs[0], "lhs"), (right, "rhs")] {
+        let (source, dims) = value_port_dims(builder, analysis, value)?;
+        let wide = widen(&dims);
+        let shape = builder.emit_i64_const(&format!("{stem}_{side}_shape"), &wide, false)?;
+        let port = builder.emit_layer(
+            "Reshape",
+            "opset1",
+            &format!("{stem}_{side}"),
+            "special_zero=\"false\"",
+            &[(source, &dims), (shape, &[4])],
+            &[(element, &wide)],
+        )[0];
+        operands.push((port, wide));
+    }
+    let wide = widen(&result);
+    let product = builder.emit_layer(
+        "MatMul",
+        "opset1",
+        stem,
+        &format!(
+            "transpose_a=\"false\" transpose_b=\"{}\"",
+            transposed.is_some()
+        ),
+        &[
+            (operands[0].0, &operands[0].1),
+            (operands[1].0, &operands[1].1),
+        ],
+        &[(element, &wide)],
+    )[0];
+    let shape = builder.emit_i64_const(&format!("{stem}_out_shape"), &result, false)?;
+    let port = builder.emit_layer(
+        "Reshape",
+        "opset1",
+        &format!("{stem}_out"),
+        "special_zero=\"false\"",
+        &[(product, &wide), (shape, &[3])],
+        &[(element, &result)],
+    )[0];
+    builder.set_source(outputs[0], port);
     Ok(true)
 }
 
