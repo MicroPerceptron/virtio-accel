@@ -429,3 +429,72 @@ fn a_batched_product_keeps_its_heads_off_the_leading_dimension() {
     assert!(xml.contains("transpose_a=\"false\" transpose_b=\"true\""));
     assert!(xml.contains("<dim>1</dim><dim>2</dim><dim>3</dim><dim>5</dim>"));
 }
+
+/// `x`, rounded to FP8 and widened, by a slice of an FP8 port of weights, widened and scaled.
+fn fp8_product_graph() -> Vec<u8> {
+    let mut g = OwnedGraph::new("product");
+    let e4m3 = DType::FP8E4M3;
+    for (name, shape, dtype) in [
+        ("x", vec![1, 2, 4], DType::FP32),
+        ("w", vec![1, 8, 4], e4m3),
+        ("narrow", vec![1, 2, 4], e4m3),
+        ("rounded", vec![1, 2, 4], DType::FP32),
+        ("part", vec![1, 4, 4], e4m3),
+        ("wide", vec![1, 4, 4], DType::FP32),
+        ("scaled", vec![1, 4, 4], DType::FP32),
+        ("y", vec![1, 2, 4], DType::FP32),
+    ] {
+        g.tensors.push(OwnedTensor::new(name, shape, dtype));
+    }
+    for (name, shape, dtype, bytes) in [
+        ("shift", vec![1], DType::INT8, vec![0]),
+        ("zero", vec![1], DType::FP32, vec![0; 4]),
+        (
+            "scale",
+            vec![1, 1, 1],
+            DType::FP32,
+            0.125f32.to_le_bytes().to_vec(),
+        ),
+    ] {
+        g.tensors
+            .push(OwnedTensor::constant(name, shape, dtype, bytes));
+        g.operators
+            .push(OwnedOperator::new(K::Const, vec![], vec![name.into()]));
+    }
+    for (name, values) in [("start", vec![0, 4, 0]), ("size", vec![1, 4, 4])] {
+        g.shapes.push(OwnedShape::new(name, values));
+        g.operators
+            .push(OwnedOperator::new(K::ConstShape, vec![], vec![name.into()]));
+    }
+    for (op, inputs, out) in [
+        (K::Cast, vec!["x"], "narrow"),
+        (K::Cast, vec!["narrow"], "rounded"),
+        (K::Slice, vec!["w", "start", "size"], "part"),
+        (K::Cast, vec!["part"], "wide"),
+        (K::Mul, vec!["wide", "scale", "shift"], "scaled"),
+        (K::MatMul, vec!["rounded", "scaled", "zero", "zero"], "y"),
+    ] {
+        g.operators.push(OwnedOperator::new(
+            op,
+            inputs.into_iter().map(Into::into).collect(),
+            vec![out.into()],
+        ));
+    }
+    g.inputs.extend(["x".into(), "w".into()]);
+    g.outputs.push("y".into());
+    g.build(crate::OPENVINO_TOSA_FP8_TARGET).unwrap()
+}
+
+#[test]
+fn fp8_stays_fp8_for_a_compiler_that_multiplies_in_it() {
+    let graph = fp8_product_graph();
+    let native = crate::lower_document_native_fp8(&graph).unwrap();
+    let xml = std::str::from_utf8(&native.xml).unwrap();
+    assert_eq!(xml.matches("type=\"FakeConvert\"").count(), 1);
+    assert!(xml.contains("shape=\"1,8,4\" element_type=\"f8e4m3\""));
+    assert!(!xml.contains("\"i8\"") && !xml.contains("precision=\"I8\""));
+    // The general lowering carries the same graph's FP8 as bytes.
+    let general = crate::lower_document(&graph, crate::OPENVINO_TOSA_FP8_TARGET).unwrap();
+    let xml = std::str::from_utf8(&general.xml).unwrap();
+    assert!(!xml.contains("FakeConvert") && xml.contains("element_type=\"i8\""));
+}
