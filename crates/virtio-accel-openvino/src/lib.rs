@@ -24,8 +24,8 @@ pub use lower::{
     Document, LoweringError, OPENVINO_TOSA_CAPABILITY, OPENVINO_TOSA_FP8_CAPABILITY,
     OPENVINO_TOSA_FP8_TARGET, OPENVINO_TOSA_INTEGER_CAPABILITY, OPENVINO_TOSA_INTEGER_TARGET,
     OPENVINO_TOSA_QUANTIZED_CAPABILITY, OPENVINO_TOSA_QUANTIZED_FP16_CAPABILITY,
-    OPENVINO_TOSA_QUANTIZED_TARGET, OPENVINO_TOSA_TARGET, lower_document, supports_tosa_dtype,
-    supports_tosa_operator,
+    OPENVINO_TOSA_QUANTIZED_TARGET, OPENVINO_TOSA_TARGET, lower_document,
+    lower_document_native_fp8, supports_tosa_dtype, supports_tosa_operator,
 };
 
 use virtio_accel_tosa::CapabilityDescriptor;

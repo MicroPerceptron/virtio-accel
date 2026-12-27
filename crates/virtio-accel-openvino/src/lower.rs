@@ -515,6 +515,8 @@ struct PortRef {
 /// Incremental IR v11 document builder.
 struct IrBuilder {
     packed_fp8: bool,
+    /// FP8 as Intel's NPU compiler keeps it: see [`lower_document_native_fp8`].
+    native_fp8: bool,
     expand_weight_constants: bool,
     avoid_gpu_residual_sum: bool,
     layers: String,
@@ -534,6 +536,7 @@ impl IrBuilder {
         sources.resize(values, None);
         Ok(Self {
             packed_fp8: false,
+            native_fp8: false,
             expand_weight_constants: false,
             avoid_gpu_residual_sum: false,
             layers: String::new(),
@@ -729,7 +732,20 @@ pub struct Document {
 
 /// Lower `bytes`, an artifact for `target`, without opening a device or a runtime.
 pub fn lower_document(bytes: &[u8], target: Target) -> Result<Document, LoweringError> {
-    let lowered = lower_tosa_with_weights(bytes, target, false, false)?;
+    document(bytes, target, false)
+}
+
+/// [`lower_document`] for a compiler with FP8 multipliers, Intel's for NPU 5. FP8 stays FP8 where
+/// the general lowering carries it as bytes, and a floating value rounded to FP8 and widened back
+/// becomes one `FakeConvert`: the compiler drops two `Convert`s as a no-op and multiplies in FP16.
+/// The round trip is the same for every value FP8 can hold. Past its largest, a `CAST` gives what
+/// TOSA says and a `FakeConvert` that largest value, so a graph scales its values into range.
+pub fn lower_document_native_fp8(bytes: &[u8]) -> Result<Document, LoweringError> {
+    document(bytes, OPENVINO_TOSA_FP8_TARGET, true)
+}
+
+fn document(bytes: &[u8], target: Target, native_fp8: bool) -> Result<Document, LoweringError> {
+    let lowered = lower_tosa_with(bytes, target, false, false, native_fp8)?;
     Ok(Document {
         xml: lowered.xml,
         weights: lowered.weights,
@@ -746,6 +762,22 @@ pub(crate) fn lower_tosa_with_weights(
     target: Target,
     expand_weight_constants: bool,
     avoid_gpu_residual_sum: bool,
+) -> Result<LoweredModel, LoweringError> {
+    lower_tosa_with(
+        bytes,
+        target,
+        expand_weight_constants,
+        avoid_gpu_residual_sum,
+        false,
+    )
+}
+
+fn lower_tosa_with(
+    bytes: &[u8],
+    target: Target,
+    expand_weight_constants: bool,
+    avoid_gpu_residual_sum: bool,
+    native_fp8: bool,
 ) -> Result<LoweredModel, LoweringError> {
     let capability = capability_for(target).ok_or(LoweringError::UnsupportedGraph)?;
     let model = parse(bytes).map_err(LoweringError::Parse)?;
@@ -805,7 +837,9 @@ pub(crate) fn lower_tosa_with_weights(
                 && analysis.value(analysis.operator_inputs(*id)[1]).producer()
                     .is_some_and(|producer| analysis.operator(producer).op() == Op::CONST))
     });
-    builder.packed_fp8 = target == OPENVINO_TOSA_FP8_TARGET && (storage_only || packed_arithmetic);
+    builder.native_fp8 = native_fp8;
+    builder.packed_fp8 =
+        target == OPENVINO_TOSA_FP8_TARGET && !native_fp8 && (storage_only || packed_arithmetic);
     let packed_fp8 = builder.packed_fp8;
     if packed_fp8
         && analysis.execution_order(block).iter().any(|id| {
@@ -1135,6 +1169,13 @@ fn encode_operator(
     }
     let output_element = builder.element(output_tensor.dtype())?;
     let output_dims = static_dims(output_tensor)?;
+
+    if builder.native_fp8
+        && op == Op::CAST
+        && encode_fp8_round_trip(builder, analysis, inputs[0], outputs[0], &stem)?
+    {
+        return Ok(());
+    }
 
     // Panther Lake / OpenVINO 2026.4 GPU fuses an external residual Add into
     // a fully-connected sum post-op that reads the old destination instead of
@@ -1950,6 +1991,47 @@ fn encode_transposed_matmul(
         &[(element, &out_dims)],
     )[0];
     builder.set_source(outputs[0], result);
+    Ok(true)
+}
+
+/// `x` rounded to FP8 and widened back to its own type: a `FakeConvert` of scale one.
+fn encode_fp8_round_trip(
+    builder: &mut IrBuilder,
+    analysis: &TosaAnalysis<'_>,
+    narrow: ValueId,
+    output: ValueId,
+    stem: &str,
+) -> Result<bool, LoweringError> {
+    let kind = OvElement::for_dtype(tensor(analysis, narrow)?.dtype())?;
+    let Some(cast) = analysis.value(narrow).producer() else {
+        return Ok(false);
+    };
+    if !matches!(kind, OvElement::F8E4M3 | OvElement::F8E5M2)
+        || analysis.operator(cast).op() != Op::CAST
+    {
+        return Ok(false);
+    }
+    let x = analysis.operator_inputs(cast)[0];
+    let element = OvElement::for_dtype(tensor(analysis, output)?.dtype())?;
+    if OvElement::for_dtype(tensor(analysis, x)?.dtype())? != element {
+        return Ok(false);
+    }
+    let one: &[u8] = match element {
+        OvElement::F16 => &[0x00, 0x3c],
+        OvElement::F32 => &[0x00, 0x00, 0x80, 0x3f],
+        _ => return Ok(false),
+    };
+    let scale = builder.emit_const(&format!("{stem}_scale"), element, &[], one)?;
+    let (x, dims) = value_port_dims(builder, analysis, x)?;
+    let port = builder.emit_layer(
+        "FakeConvert",
+        "opset13",
+        stem,
+        &format!("destination_type=\"{}\"", kind.element_type()),
+        &[(x, &dims), (scale, &[])],
+        &[(element, &dims)],
+    )[0];
+    builder.set_source(output, port);
     Ok(true)
 }
 
